@@ -1,0 +1,117 @@
+name: iOS Simulator and Recording
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      APP_BUNDLE_ID: com.example.iosenvironmentcheck
+      DERIVED_DATA: ${{ github.workspace }}/.local/DerivedData
+      RESULT_DIR: ${{ github.workspace }}/.local/Results
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Detect Xcode, SDK and available iPhone simulator
+        timeout-minutes: 6
+        run: |
+          mkdir -p artifacts "$RESULT_DIR"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          python3 -u scripts/select-simulator.py 2>&1 | tee artifacts/simulator-selection.log
+
+      - name: Generate project and compile for testing
+        timeout-minutes: 8
+        run: |
+          xcodegen generate 2>&1 | tee artifacts/project-generation.log
+          ditto -c -k --keepParent EnvironmentCheck.xcodeproj artifacts/xcode-project.zip
+          xcodebuild -list -project EnvironmentCheck.xcodeproj 2>&1 | tee artifacts/project-schemes.log
+          xcodebuild -project EnvironmentCheck.xcodeproj -scheme EnvironmentCheck \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath "$DERIVED_DATA" -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT_DIR/Build.xcresult" \
+            build-for-testing CODE_SIGNING_ALLOWED=NO 2>&1 | tee artifacts/build.log
+          ditto -c -k --keepParent "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/EnvironmentCheck.app" \
+            artifacts/simulator-app.zip
+
+      - name: Boot, install and launch on the named simulator
+        timeout-minutes: 5
+        run: |
+          {
+            echo "Simulator UDID: $SIMULATOR_UDID"
+            xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+            xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' \
+              --dataNetwork wifi --wifiMode active --wifiBars 3 \
+              --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+            xcrun simctl install "$SIMULATOR_UDID" \
+              "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/EnvironmentCheck.app"
+            xcrun simctl launch "$SIMULATOR_UDID" "$APP_BUNDLE_ID"
+            xcrun simctl get_app_container "$SIMULATOR_UDID" "$APP_BUNDLE_ID" app
+          } 2>&1 | tee artifacts/simulator-launch.log
+
+      - name: Run unit tests and persistence UI test serially
+        timeout-minutes: 5
+        run: |
+          xcodebuild -project EnvironmentCheck.xcodeproj -scheme EnvironmentCheck \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath "$DERIVED_DATA" -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT_DIR/Checks.xcresult" \
+            -only-testing:EnvironmentCheckTests \
+            -only-testing:EnvironmentCheckUITests/EnvironmentCheckUITests/testPersistenceResetAndSwipeDelete \
+            test-without-building 2>&1 | tee artifacts/checks-tests.log
+
+      - name: Record the scripted XCUITest on the same simulator
+        timeout-minutes: 6
+        run: |
+          python3 -u scripts/record-demo.py xcodebuild \
+            -project EnvironmentCheck.xcodeproj -scheme EnvironmentCheck \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath "$DERIVED_DATA" -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT_DIR/Demo.xcresult" \
+            -only-testing:EnvironmentCheckUITests/EnvironmentCheckUITests/testRecordedInteraction \
+            test-without-building 2>&1 | tee artifacts/demo-test-and-recording.log
+
+      - name: Verify MP4 and fully decode its video stream
+        timeout-minutes: 2
+        run: python3 scripts/check-video.py artifacts/demo.mp4 | tee artifacts/video-verification.json
+
+      - name: Package native test results and summaries
+        if: always()
+        timeout-minutes: 3
+        run: |
+          mkdir -p artifacts
+          for name in Build Checks Demo; do
+            result="$RESULT_DIR/$name.xcresult"
+            if [[ ! -d "$result" ]]; then continue; fi
+            ditto -c -k --keepParent "$result" "artifacts/$name.xcresult.zip"
+            if [[ "$name" == Build ]]; then continue; fi
+            xcrun xcresulttool get test-results summary --path "$result" \
+              > "artifacts/$name-summary.json"
+            xcrun xcresulttool get test-results tests --path "$result" \
+              > "artifacts/$name-tests.json"
+          done
+
+      - name: Upload evidence and simulator build
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ios-simulator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/
+          retention-days: 1
+          if-no-files-found: warn
