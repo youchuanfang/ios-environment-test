@@ -34,10 +34,15 @@ for index, (before, after) in enumerate(zip(frames, frames[1:]), start=1):
 assert len(frames) >= 59, "Too few decoded samples"
 assert len(changes) >= 3, "Too few visually distinct transitions"
 
+digest = hashlib.sha256()
+with video.open("rb") as file:
+    for chunk in iter(lambda: file.read(1024 * 1024), b""):
+        digest.update(chunk)
+
 print(json.dumps({
     "file": video.name,
     "bytes": video.stat().st_size,
-    "sha256": hashlib.file_digest(video.open("rb"), "sha256").hexdigest(),
+    "sha256": digest.hexdigest(),
     "duration_seconds": duration,
     "codec": stream["codec_name"],
     "pixel_format": stream["pix_fmt"],

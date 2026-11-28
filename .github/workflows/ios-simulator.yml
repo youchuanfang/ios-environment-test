@@ -56,9 +56,11 @@ jobs:
           {
             echo "Simulator UDID: $SIMULATOR_UDID"
             xcrun simctl bootstatus "$SIMULATOR_UDID" -b
-            xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' \
+            if ! xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' \
               --dataNetwork wifi --wifiMode active --wifiBars 3 \
-              --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+              --cellularMode active --cellularBars 4 --batteryLevel 100; then
+              echo 'Status bar override unavailable. Continuing with the system status bar.'
+            fi
             xcrun simctl install "$SIMULATOR_UDID" \
               "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/EnvironmentCheck.app"
             xcrun simctl launch "$SIMULATOR_UDID" "$APP_BUNDLE_ID"
