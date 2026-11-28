@@ -6,8 +6,10 @@ final class EnvironmentCheckUITests: XCTestCase {
     }
 
     func testRecordedInteraction() {
-        let app = launch(reset: true, record: true)
-        assertCount("0", in: app)
+        let app = launch(reset: true)
+        XCTContext.runActivity(named: "CAPTURE_HOME_READY") { _ in
+            assertCount("0", in: app)
+        }
         hold(6)
 
         app.buttons["home.increase"].tap()
@@ -26,7 +28,9 @@ final class EnvironmentCheckUITests: XCTestCase {
         enter(note, in: app)
         hold(4)
         app.buttons["notes.save"].tap()
-        XCTAssertTrue(app.staticTexts[note].waitForExistence(timeout: 5))
+        XCTContext.runActivity(named: "CAPTURE_NOTE_SAVED") { _ in
+            XCTAssertTrue(app.staticTexts[note].waitForExistence(timeout: 5))
+        }
         hold(5)
 
         app.swipeUp(velocity: .fast)
@@ -38,7 +42,9 @@ final class EnvironmentCheckUITests: XCTestCase {
         hold(4)
 
         app.navigationBars["Notes"].buttons.firstMatch.tap()
-        assertCount("1", in: app)
+        XCTContext.runActivity(named: "CAPTURE_HOME_RETURNED") { _ in
+            assertCount("1", in: app)
+        }
         hold(6)
     }
 
@@ -75,11 +81,10 @@ final class EnvironmentCheckUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Maple by the trail"].exists)
     }
 
-    private func launch(reset: Bool, record: Bool = false) -> XCUIApplication {
+    private func launch(reset: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-test"]
         if reset { app.launchArguments.append("--reset-data") }
-        if record { app.launchArguments.append("--record-demo") }
         app.launch()
         return app
     }

@@ -1,26 +1,43 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
+import threading
 import time
 
 
-BUNDLE_ID = "com.example.iosenvironmentcheck"
 ARTIFACTS = Path("artifacts")
+HOME_QUERY = r'Waiting [\d.]+s for "home.count" StaticText to exist'
+PHASES = {
+    "ready": re.compile(r"CAPTURE_HOME_READY|" + HOME_QUERY),
+    "saved": re.compile(r'CAPTURE_NOTE_SAVED|Waiting [\d.]+s for "A fern beside the trail" StaticText to exist'),
+    "returned": re.compile(r"CAPTURE_HOME_RETURNED|" + HOME_QUERY),
+}
 
 
-def wait_for_cue(cue, test, timeout, recorder=None):
+def read_test_log(stream, events):
+    # Activity names are stable; the corresponding visible-element waits give the same cues.
+    phases = iter(PHASES.items())
+    current = next(phases, None)
+    for line in stream:
+        print(line, end="", flush=True)
+        if current and re.match(r"\s*t =\s*[\d.]+s", line) and current[1].search(line):
+            events[current[0]].set()
+            current = next(phases, None)
+
+
+def wait_for_cue(name, event, test, log_reader, timeout, recorder=None):
     deadline = time.monotonic() + timeout
-    while not cue.exists():
-        if test.poll() is not None:
-            raise RuntimeError(f"XCUITest exited with status {test.returncode} before cue {cue.name}")
+    while not event.wait(0.2):
+        if test.poll() is not None and not log_reader.is_alive():
+            raise RuntimeError(f"XCUITest exited with status {test.returncode} before cue {name}")
         if recorder and recorder.poll() is not None:
             raise RuntimeError(f"simctl recordVideo exited with status {recorder.returncode}")
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"Timed out waiting for on-device cue {cue.name}")
-        time.sleep(0.2)
-    print(f"Simulator cue: {cue.name}", flush=True)
+            raise TimeoutError(f"Timed out waiting for XCTest activity {name}")
+    print(f"Simulator cue: {name}", flush=True)
 
 
 def stop_recording(recorder):
@@ -41,25 +58,24 @@ def stop_recording(recorder):
 def record(test_command):
     udid = os.environ["SIMULATOR_UDID"]
     simctl = ["xcrun", "simctl"]
-    container = Path(subprocess.check_output(
-        [*simctl, "get_app_container", udid, BUNDLE_ID, "data"], text=True).strip())
-    cues = container / "Documents" / "ci-demo"
-    for name in ("ready", "saved", "returned"):
-        (cues / name).unlink(missing_ok=True)
     io = [*simctl, "io", udid]
     print(f"Recording and running XCUITest on {udid}", flush=True)
-    test = subprocess.Popen(test_command, start_new_session=True)
+    events = {name: threading.Event() for name in PHASES}
+    test = subprocess.Popen(test_command, start_new_session=True, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    log_reader = threading.Thread(target=read_test_log, args=(test.stdout, events), daemon=True)
+    log_reader.start()
     recorder = None
     try:
-        wait_for_cue(cues / "ready", test, timeout=180)
+        wait_for_cue("ready", events["ready"], test, log_reader, timeout=180)
         recorder = subprocess.Popen([*io, "recordVideo", "--codec=h264", "--force",
                                      str(ARTIFACTS / "demo.mp4")])
         time.sleep(1)
         subprocess.run([*io, "screenshot", str(ARTIFACTS / "home.png")], check=True, timeout=10)
-        wait_for_cue(cues / "saved", test, timeout=45, recorder=recorder)
+        wait_for_cue("saved", events["saved"], test, log_reader, timeout=50, recorder=recorder)
         time.sleep(1.2)
         subprocess.run([*io, "screenshot", str(ARTIFACTS / "notes.png")], check=True, timeout=10)
-        wait_for_cue(cues / "returned", test, timeout=21, recorder=recorder)
+        wait_for_cue("returned", events["returned"], test, log_reader, timeout=24, recorder=recorder)
         time.sleep(4)
     finally:
         try:
@@ -68,6 +84,7 @@ def record(test_command):
         finally:
             try:
                 status = test.wait(timeout=40)
+                log_reader.join(timeout=5)
                 print(f"Recorded XCUITest exit status: {status}", flush=True)
             except subprocess.TimeoutExpired:
                 os.killpg(test.pid, signal.SIGTERM)
@@ -80,7 +97,8 @@ def record(test_command):
     return status
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument("test_command", nargs=argparse.REMAINDER)
-args = parser.parse_args()
-raise SystemExit(record(args.test_command))
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("test_command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    raise SystemExit(record(args.test_command))

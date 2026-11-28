@@ -25,19 +25,3 @@ struct FieldNotesApp: App {
         }
     }
 }
-
-// Debug-only cues synchronize the host's Simulator capture with the app's visible states.
-enum DemoCue {
-    static func write(_ name: String) {
-        #if DEBUG
-        guard ProcessInfo.processInfo.arguments.contains("--record-demo") else { return }
-        let directory = URL.documentsDirectory.appending(path: "ci-demo", directoryHint: .isDirectory)
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try Data().write(to: directory.appending(path: name), options: .atomic)
-        } catch {
-            NSLog("Could not write capture cue %@: %@", name, error.localizedDescription)
-        }
-        #endif
-    }
-}

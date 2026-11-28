@@ -49,7 +49,6 @@ struct NotesView: View {
             if journal.save(draft) {
                 draft = ""
                 editing = false
-                DemoCue.write("saved")
             }
         }
     }

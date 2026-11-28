@@ -25,10 +25,6 @@ struct HomeView: View {
             .navigationDestination(isPresented: $showingNotes) {
                 NotesView(journal: journal)
             }
-            .onChange(of: showingNotes) { wasShowing, isShowing in
-                if wasShowing && !isShowing { DemoCue.write("returned") }
-            }
-            .onAppear { DemoCue.write("ready") }
         }
     }
 
